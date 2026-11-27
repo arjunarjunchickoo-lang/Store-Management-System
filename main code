@@ -1,0 +1,283 @@
+import sqlite3
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+
+# =========================================================================
+# DATABASE SETUP & INITIALIZATION
+# =========================================================================
+def init_db():
+    """Creates the database file and initial tables if they don't exist."""
+    conn = sqlite3.connect("store_management.db")
+    cursor = conn.cursor()
+
+    # Create Products Table
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS products (
+            product_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            price REAL NOT NULL,
+            stock INTEGER NOT NULL
+        )
+    """
+    )
+
+    # Insert sample data if the table is empty
+    cursor.execute("SELECT COUNT(*) FROM products")
+    if cursor.fetchone()[0] == 0:
+        sample_data = [
+            ("Logitech Wireless Mouse", 499.00, 50),
+            ("Mechanical Keyboard", 1999.00, 15),
+            ("USB-C Charging Cable", 299.00, 100),
+            ("HD Web Camera", 2499.00, 8),
+        ]
+        cursor.executemany(
+            "INSERT INTO products (name, price, stock) VALUES (?, ?, ?)",
+            sample_data,
+        )
+        conn.commit()
+
+    conn.close()
+
+
+# =========================================================================
+# APPLICATION CORE GUI CLASS
+# =========================================================================
+class StoreManagementApp:
+
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Store Management System - BCA Mini Project")
+        self.root.geometry("900x600")
+        self.root.configure(bg="#f4f6f9")
+
+        # Runtime variable tracking for active customer checkout bill
+        self.current_bill = []
+        self.grand_total = 0.0
+
+        self.setup_ui_layout()
+        self.load_inventory_table()
+        self.refresh_billing_dropdown()
+
+    def setup_ui_layout(self):
+        """Builds tabs, side panels, grids, and form frames."""
+        # Top Header branding block
+        header = tk.Frame(self.root, bg="#212529", height=60)
+        header.pack(fill="x", side="top")
+        title_lbl = tk.Label(
+            header,
+            text="STORE MANAGEMENT SYSTEM",
+            fg="white",
+            bg="#212529",
+            font=("Arial", 16, "bold"),
+        )
+        title_lbl.pack(pady=15)
+
+        # Tabbed Control Setup
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # Tabs Layout Frames
+        self.tab_billing = tk.Frame(self.notebook, bg="#f4f6f9")
+        self.tab_inventory = tk.Frame(self.notebook, bg="#f4f6f9")
+
+        self.notebook.add(self.tab_billing, text=" 🧾 Billing Counter ")
+        self.notebook.add(self.tab_inventory, text=" 📦 Stock Inventory ")
+
+        # Build individual module interfaces
+        self.build_billing_tab()
+        self.build_inventory_tab()
+
+    # =========================================================================
+    # MODULE 1: INVENTORY MANAGEMENT TAB
+    # =========================================================================
+    def build_inventory_tab(self):
+        """UI logic and input forms to handle stock addition and records."""
+        # Left Side Input Box Area
+        form_frame = tk.LabelFrame(
+            self.tab_inventory,
+            text="Add Product Entry",
+            font=("Arial", 11, "bold"),
+            padx=15,
+            pady=15,
+            bg="white",
+        )
+        form_frame.place(x=15, y=20, width=300, height=350)
+
+        tk.Label(form_frame, text="Product Name:", bg="white").pack(
+            anchor="w", pady=5
+        )
+        self.ent_pname = tk.Entry(form_frame, font=("Arial", 10))
+        self.ent_pname.pack(fill="x", pady=2)
+
+        tk.Label(form_frame, text="Price (₹):", bg="white").pack(
+            anchor="w", pady=5
+        )
+        self.ent_pprice = tk.Entry(form_frame, font=("Arial", 10))
+        self.ent_pprice.pack(fill="x", pady=2)
+
+        tk.Label(form_frame, text="Stock Quantity:", bg="white").pack(
+            anchor="w", pady=5
+        )
+        self.ent_pstock = tk.Entry(form_frame, font=("Arial", 10))
+        self.ent_pstock.pack(fill="x", pady=2)
+
+        btn_save = tk.Button(
+            form_frame,
+            text="Save to Inventory",
+            bg="#0d6efd",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            command=self.add_product,
+        )
+        btn_save.pack(fill="x", pady=20)
+
+        # Right Side Live Database Records Table Grid
+        table_frame = tk.LabelFrame(
+            self.tab_inventory,
+            text="Stock Registry Lookup",
+            font=("Arial", 11, "bold"),
+            bg="white",
+        )
+        table_frame.place(x=330, y=20, width=530, height=450)
+
+        # Scrollbar setup
+        scroll = tk.Scrollbar(table_frame)
+        scroll.pack(side="right", fill="y")
+
+        self.inv_tree = ttk.Treeview(
+            table_frame,
+            columns=("ID", "Name", "Price", "Stock Available"),
+            show="headings",
+            yscrollcommand=scroll.set,
+        )
+        scroll.config(command=self.inv_tree.yview)
+
+        # Map Grid Headers
+        self.inv_tree.heading("ID", text="Product ID")
+        self.inv_tree.heading("Name", text="Item Name")
+        self.inv_tree.heading("Price", text="Price")
+        self.inv_tree.heading("Stock Available", text="Available Stock")
+
+        self.inv_tree.column("ID", width=70, anchor="center")
+        self.inv_tree.column("Name", width=220, anchor="w")
+        self.inv_tree.column("Price", width=100, anchor="center")
+        self.inv_tree.column("Stock Available", width=120, anchor="center")
+        self.inv_tree.pack(fill="both", expand=True)
+
+        # Bottom actions strip under registry
+        btn_del = tk.Button(
+            self.tab_inventory,
+            text="Delete Selected Product",
+            bg="#dc3545",
+            fg="white",
+            font=("Arial", 10),
+            command=self.delete_product,
+        )
+        btn_del.place(x=330, y=480, width=180, height=35)
+
+    def load_inventory_table(self):
+        """Fetches fresh data rows directly from SQLite file structure."""
+        for row in self.inv_tree.get_children():
+            self.inv_tree.delete(row)
+
+        conn = sqlite3.connect("store_management.db")
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM products")
+        for row in cursor.fetchall():
+            self.inv_tree.insert("", "end", values=row)
+        conn.close()
+
+    def add_product(self):
+        """Inserts user variables safely handling application crashes."""
+        name = self.ent_pname.get().strip()
+        price_str = self.ent_pprice.get().strip()
+        stock_str = self.ent_pstock.get().strip()
+
+        # Exception Handling for Input Fields
+        if not name or not price_str or not stock_str:
+            messagebox.showerror(
+                "Validation Error", "All entry fields must be filled out!"
+            )
+            return
+
+        try:
+            price = float(price_str)
+            stock = int(stock_str)
+        except ValueError:
+            messagebox.showerror(
+                "Input Mismatch", "Price must be decimal, Stock must be number!"
+            )
+            return
+
+        # Insert to database
+        conn = sqlite3.connect("store_management.db")
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO products (name, price, stock) VALUES (?, ?, ?)",
+            (name, price, stock),
+        )
+        conn.commit()
+        conn.close()
+
+        # UI Refreshes
+        self.load_inventory_table()
+        self.refresh_billing_dropdown()
+        # Clear fields
+        self.ent_pname.delete(0, tk.END)
+        self.ent_pprice.delete(0, tk.END)
+        self.ent_pstock.delete(0, tk.END)
+        messagebox.showinfo("Success", "Product stored successfully!")
+
+    def delete_product(self):
+        """Deletes selected row inside UI tree registry tree safely."""
+        selected_item = self.inv_tree.selection()
+        if not selected_item:
+            messagebox.showwarning(
+                "Selection Missing", "Please select a product row to delete!"
+            )
+            return
+
+        product_id = self.inv_tree.item(selected_item)["values"][0]
+
+        conn = sqlite3.connect("store_management.db")
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM products WHERE product_id = ?", (product_id,)
+        )
+        conn.commit()
+        conn.close()
+
+        self.load_inventory_table()
+        self.refresh_billing_dropdown()
+        messagebox.showinfo("Deleted", "Product deleted from index table.")
+
+    # =========================================================================
+    # MODULE 2: LIVE CASHIER BILLING & CHECKOUT TAB
+    # =========================================================================
+    def build_billing_tab(self):
+        """Handles receipt printing layouts, items totals and calculations."""
+        # Top Interactive Selection Bar Frame
+        select_frame = tk.LabelFrame(
+            self.tab_billing, text="Scan Counter Options", bg="white"
+        )
+        select_frame.place(x=15, y=15, width=850, height=80)
+
+        tk.Label(select_frame, text="Select Item:", bg="white").grid(
+            row=0, column=0, padx=10, pady=10
+        )
+        self.cb_bill_items = ttk.Combobox(
+            select_frame, state="readonly", width=40, font=("Arial", 10)
+        )
+        self.cb_bill_items.grid(row=0, column=1, padx=5, pady=10)
+
+        tk.Label(select_frame, text="Qty:", bg="white").grid(
+            row=0, column=2, padx=15, pady=10
+        )
+        self.ent_bill_qty = tk.Entry(select_frame, width=8, font=("Arial", 10))
+        self.ent_bill_qty.insert(0, "1")
+        self.ent_bill_qty.grid(row=0, column=3, padx=5, pady=10)
+
+        btn_add_bill = tk.Button(
+            select_frame,
